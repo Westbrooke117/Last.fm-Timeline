@@ -29,7 +29,7 @@ const AlbumGrid = ({year, month, user, storeMonthData, monthDataLoaded, storeAll
 
     useEffect(() => {
         setMonthData([{}])
-        axios.get(`https://ws.audioscrobbler.com/2.0/?method=user.getweeklyalbumchart&user=${user}&api_key=82d112e473f59ade0157abe4a47d4eb5&format=json&from=${monthStart}&to=${monthEnd}`)
+        axios.get(`https://ws.audioscrobbler.com/2.0/?method=user.getweeklyalbumchart&user=${user}&api_key=${import.meta.env.VITE_LASTFM_API_KEY}&format=json&from=${monthStart}&to=${monthEnd}`)
             .then((response) => {
                 // Store all albums for chart population
                 let allResponses = response.data.weeklyalbumchart.album
@@ -76,7 +76,7 @@ const AlbumGrid = ({year, month, user, storeMonthData, monthDataLoaded, storeAll
                     : `artist=${encodeURIComponent(artist)}&album=${encodeURIComponent(album)}`;
 
                 const response = await axios.get(
-                    `https://ws.audioscrobbler.com/2.0/?method=album.getinfo&api_key=82d112e473f59ade0157abe4a47d4eb5&format=json&${query}`
+                    `https://ws.audioscrobbler.com/2.0/?method=album.getinfo&api_key=${import.meta.env.VITE_LASTFM_API_KEY}&format=json&${query}`
                 );
 
                 const images = response.data.album.image;
@@ -97,7 +97,7 @@ const AlbumGrid = ({year, month, user, storeMonthData, monthDataLoaded, storeAll
                 if (mbid) {
                     try {
                         const response = await axios.get(
-                            `https://ws.audioscrobbler.com/2.0/?method=album.getinfo&api_key=82d112e473f59ade0157abe4a47d4eb5&format=json&artist=${encodeURIComponent(artist)}&album=${encodeURIComponent(album)}`
+                            `https://ws.audioscrobbler.com/2.0/?method=album.getinfo&api_key=${import.meta.env.VITE_LASTFM_API_KEY}&format=json&artist=${encodeURIComponent(artist)}&album=${encodeURIComponent(album)}`
                         );
                         const images = response.data.album.image;
                         const findImage = (preferredIndex) => {
