@@ -62,3 +62,23 @@ option {
     cursor: pointer;
     text-decoration: underline;
 }
+
+/* Album covers fade in from greyscale when they're placed. Without a fill
+   mode the image's normal (visible) style applies before and after, so a
+   paused or skipped animation can never leave a cover hidden. */
+@keyframes cover-fade-in {
+    from {
+        opacity: 0;
+        filter: grayscale(1);
+    }
+}
+
+.cover-fade-in {
+    animation: cover-fade-in 0.5s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .cover-fade-in {
+        animation: none;
+    }
+}

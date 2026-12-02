@@ -15,7 +15,7 @@ import {
     Text,
 } from "@chakra-ui/react";
 import {useEffect, useRef, useState} from "react";
-import axios from "axios";
+import {getUserInfo} from "./lastfm.js";
 import {AlbumGrid} from "./components/AlbumGrid.jsx";
 import {ArrowBackIcon, ArrowForwardIcon} from '@chakra-ui/icons'
 import {MiniTimeline} from "./components/MiniTimeline.jsx";
@@ -154,20 +154,15 @@ const App = () => {
         toggleChartModal(false)
     }
 
-    const [childrenLoading, setChildrenLoading] = useState(true)
     const [loadingPercent, updateLoadingPercentage] = useState(0)
 
     const totalMonths = useRef(0)
-    const loadedMonths = useRef(0)
+    // A Set so a month retried after an error isn't counted twice.
+    const loadedMonths = useRef(new Set())
 
-    const monthDataLoaded = () => {
-        loadedMonths.current += 1
-        let currentLoadingPercentage = (loadedMonths.current / totalMonths.current) * 100
-        updateLoadingPercentage(currentLoadingPercentage)
-
-        if (loadedMonths.current === totalMonths.current) {
-            setChildrenLoading(false)
-        }
+    const monthDataLoaded = (monthIndex) => {
+        loadedMonths.current.add(monthIndex)
+        updateLoadingPercentage(Math.min(100, (loadedMonths.current.size / totalMonths.current) * 100))
     }
 
     const [errorMessage, setErrorMessage] = useState("")
@@ -186,7 +181,8 @@ const App = () => {
     // Mini Timeline will load a column when its corresponding album grid has finished loading
     const [miniTimelineData, setMiniTimelineData] = useState([])
     const StoreMonthData = (object) => {
-        setMiniTimelineData((prevMiniTimelineData) => [...prevMiniTimelineData, object]);
+        // Replace rather than append if a month is stored twice (e.g. after a retry).
+        setMiniTimelineData((prevMiniTimelineData) => [...prevMiniTimelineData.filter((m) => m.id !== object.id), object]);
     }
 
     useEffect(() => {
@@ -205,10 +201,10 @@ const App = () => {
             {name: 'November', data: null},
             {name: 'December', data: null},
         ])
-        setChildrenLoading(true)
         setMiniTimelineData([])
 
-        loadedMonths.current = 0
+        loadedMonths.current = new Set()
+        updateLoadingPercentage(0)
         setInputData({...inputData, year: data.year})
 
     },[data.year, data.username])
@@ -228,7 +224,7 @@ const App = () => {
 
         // To ensure user actually exists
         try {
-            await axios.get(`https://ws.audioscrobbler.com/2.0/?method=user.getinfo&user=${name}&api_key=${import.meta.env.VITE_LASTFM_API_KEY}&format=json`)
+            await getUserInfo(name)
             setErrorMessage("");
             return true;
         } catch (error) {
@@ -258,7 +254,6 @@ const App = () => {
                 if (inputIsValid) {
                     setErrorState(false);
                     setData({ username: inputData.username, year: inputData.year });
-                    setChildrenLoading(true)
                 } else {
                     setErrorState(true);
                 }
@@ -282,8 +277,19 @@ const App = () => {
                     }} maxW={'20%'} variant='filled' placeholder='enter a last.fm username' />
                     <Button variant={'ghost'} colorScheme='blue' type={'submit'}>Start</Button>
                 </HStack>
-                <Fade in={loadingPercent !== 100 && data.username}>
-                    <Progress size={'xs'} value={loadingPercent} />
+                {/* Pinned to the top of the window so it stays visible while scrolling through months as they load. */}
+                <Fade in={loadingPercent !== 100 && Boolean(data.username)} unmountOnExit>
+                    <Progress
+                        size={'xs'}
+                        value={loadingPercent}
+                        position={'fixed'}
+                        top={0}
+                        left={0}
+                        right={0}
+                        zIndex={'banner'}
+                        bg={'transparent'}
+                        sx={{ '& > div': { transition: 'width 0.4s ease' } }}
+                    />
                 </Fade>
             </form>
             {
@@ -302,7 +308,7 @@ const App = () => {
             }
             <div>
                 {
-                    <SlideFade in={!childrenLoading}>
+                    <SlideFade in={Boolean(data.username)}>
                         <Box>
                             {
                                 data.username && generateMonthArray().map((month, index) =>
@@ -335,6 +341,7 @@ const App = () => {
                                 setChartDetails={setChartDetails}
                                 year={data.year}
                                 user={data.username}
+                                isComplete={loadingPercent === 100}
                             />
                             <Box mt={6}><hr/></Box>
                             {

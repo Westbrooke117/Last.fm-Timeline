@@ -1,9 +1,46 @@
-import {HStack, VStack, Image, Tag, Tooltip, Link, Button, StackDivider, Box, Text} from "@chakra-ui/react";
-import {useRef, useState} from "react";
+import {HStack, VStack, Image, Tag, Tooltip, Button, StackDivider, Box, Text} from "@chakra-ui/react";
+import {useEffect, useRef, useState} from "react";
 import {EditIcon} from "@chakra-ui/icons";
-import {ComponentImageExport} from "../ComopnentImageExport.jsx";
+import {SaveImageButton} from "./SaveImageButton.jsx";
+import {useReliableImage} from "../imageLoader.js";
+import {PlaceholderImage} from "./PlaceholderImage.jsx";
 
-const MiniTimeline = ({user, year, data, setChartDetails, showChartModal}) => {
+// Album art is downloaded with retries before being shown, so a failed request
+// shows the placeholder tile rather than a broken-image icon.
+const MiniAlbumImage = ({album}) => {
+    const {src, status} = useReliableImage(album.image)
+    const [renderFailed, setRenderFailed] = useState(false)
+    useEffect(() => setRenderFailed(false), [src])
+
+    if (status === 'loading') {
+        return <Box w={104.667} h={104.667} borderRadius={5} bg={'whiteAlpha.50'} />
+    }
+    if (status === 'loaded' && !renderFailed) {
+        return (
+            <Box>
+                <Image
+                    src={src}
+                    alt={`${album.name} - ${album.artist}`}
+                    maxH={104.667}
+                    borderRadius={5}
+                    loading={'eager'}
+                    className={'cover-fade-in'}
+                    onError={() => setRenderFailed(true)}
+                />
+            </Box>
+        )
+    }
+    return (
+        <Box className={'image-container'} overflow={'hidden'} maxH={104.667} maxW={104.667} borderRadius={5}>
+            <PlaceholderImage/>
+            <Text className={'mini-overlay-text'} fontSize={'10px'} isTruncated>
+                {album.name}<br/><strong>{album.artist}</strong>
+            </Text>
+        </Box>
+    )
+}
+
+const MiniTimeline = ({user, year, data, setChartDetails, showChartModal, isComplete}) => {
     const miniTimelineRef = useRef(null)
     const [backgroundColor, setBackgroundColor] = useState('gray.800')
     const [customBackgroundColor, setCustomBackgroundColor] = useState(null)
@@ -57,29 +94,14 @@ const MiniTimeline = ({user, year, data, setChartDetails, showChartModal}) => {
                                     } placement={'bottom'} hasArrow={true}>
                                         <Box onClick={() => HandleClick(album.name, album.artist)} cursor={'pointer'}>
                                             {album ? (
-                                                album.image === undefined || album.image === "" ?
-                                                    <Box className={'image-container'} overflow={'hidden'} maxH={104.667} maxW={104.667} borderRadius={5}>
-                                                        <Image src={'https://lastfm.freetls.fastly.net/i/u/300x300/32f2b94ebebb2742709006790b9209b9.png'}/>
-                                                        <Text className={'mini-overlay-text'} fontSize={'10px'} isTruncated>
-                                                            {album.name}<br/><strong>{album.artist}</strong>
-                                                        </Text>
-                                                    </Box>
-                                                    :
-                                                    <Box>
-                                                        <Image
-                                                            src={album.image}
-                                                            maxH={104.667}
-                                                            key={index}
-                                                            borderRadius={5}
-                                                        />
-                                                    </Box>
+                                                <MiniAlbumImage album={album} />
                                             ) : (
                                                 <Box w={104.667} h={104.667} />
                                             )}
                                         </Box>
                                     </Tooltip>
                                 )).concat(Array(Math.max(5 - month.albums.length, 0)).fill(null).map((_, index) => (
-                                    <Box key={index} w={104.667} h={104.667} />
+                                    <Box key={`empty-${index}`} w={104.667} h={104.667} />
                                 )))
                             ) : (
                                 Array(5).fill(null).map((_, index) => (
@@ -91,15 +113,14 @@ const MiniTimeline = ({user, year, data, setChartDetails, showChartModal}) => {
                 </HStack>
             </div>
             <HStack justifyContent={'center'} alignItems={'center'} mt={3}>
-                <Link onClick={() => ComponentImageExport(
-                    {
-                        ref: miniTimelineRef.current,
-                        component: 'mini-timeline',
-                        username: user,
-                        year: year,
-                        month: undefined,
-                    }
-                )} color={'gray.500'} textAlign={'center'}>Save as Image</Link>
+                <SaveImageButton
+                    getRef={() => miniTimelineRef.current}
+                    component={'mini-timeline'}
+                    username={user}
+                    year={year}
+                    // Wait for the whole year so the saved image isn't missing months.
+                    isDisabled={!isComplete}
+                />
             </HStack>
             <HStack justifyContent={'center'} mt={4}>
                 {

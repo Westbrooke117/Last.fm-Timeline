@@ -1,20 +1,20 @@
-import axios from "axios";
 import {useEffect, useRef, useState} from "react";
 import {
     Box,
-    Fade,
     Heading, Link,
-    Table,
-    TableContainer,
-    Tbody,
-    Td,
-    Tr
+    Text,
 } from "@chakra-ui/react";
-import {TableElement} from "./TableElement.jsx";
-import {ComponentImageExport} from "../ComopnentImageExport.jsx";
+import {TableElement, LoadingCell} from "./TableElement.jsx";
+import {SaveImageButton} from "./SaveImageButton.jsx";
+import {getAlbumImages, getWeeklyAlbumChart} from "../lastfm.js";
+import {loadImage} from "../imageLoader.js";
 
 const AlbumGrid = ({year, month, user, storeMonthData, monthDataLoaded, storeAllMonthData, showChartModal, setChartDetails}) => {
-    const [monthData, setMonthData] = useState([{}])
+    const [monthData, setMonthData] = useState([])
+    // 'loading' | 'loaded' | 'empty' | 'error'
+    const [status, setStatus] = useState('loading')
+    const [reloadKey, setReloadKey] = useState(0)
+    const [coversReady, setCoversReady] = useState(false)
     let months = ["January","February","March","April","May","June","July","August","September","October","November","December"]
 
     const formatDate = () => {
@@ -28,221 +28,160 @@ const AlbumGrid = ({year, month, user, storeMonthData, monthDataLoaded, storeAll
 
 
     useEffect(() => {
-        setMonthData([{}])
-        axios.get(`https://ws.audioscrobbler.com/2.0/?method=user.getweeklyalbumchart&user=${user}&api_key=${import.meta.env.VITE_LASTFM_API_KEY}&format=json&from=${monthStart}&to=${monthEnd}`)
-            .then((response) => {
+        // Ignore responses that arrive after the user/year has changed.
+        let cancelled = false;
+        setMonthData([])
+        setStatus('loading')
+        setCoversReady(false)
+
+        getWeeklyAlbumChart(user, monthStart, monthEnd)
+            .then(async (data) => {
+                if (cancelled) return;
                 // Store all albums for chart population
-                let allResponses = response.data.weeklyalbumchart.album
+                let allResponses = [].concat(data.weeklyalbumchart?.album ?? [])
                 storeAllMonthData(month-1 ,allResponses)
 
-                // Only show top 16 albums (4x4) on the album grid
-                let topAlbums = [...allResponses.slice(0, 16)]
-                let monthAlbumData = topAlbums.map(async (album) => {
-                    const { small, large } = await getAlbumImages(album.artist['#text'], album.name, album.mbid);
-                    return {
-                        name: album.name,
-                        url: album.url,
-                        scrobbles: parseInt(album.playcount),
-                        artist: album.artist['#text'],
-                        image: { small, large },
-                        musicbrainzId: album.mbid
-                    };
-                });
+                // Only show top 16 albums (4x4) on the album grid. The grid is
+                // shown straight away and each cover fills in as it loads.
+                const topAlbums = allResponses.slice(0, 16).map((album) => ({
+                    name: album.name,
+                    url: album.url,
+                    scrobbles: parseInt(album.playcount),
+                    artist: album.artist['#text'],
+                    image: { small: undefined, large: undefined },
+                    imageLoading: true,
+                    musicbrainzId: album.mbid
+                }))
+                setMonthData(topAlbums)
+                setStatus(topAlbums.length ? 'loaded' : 'empty')
 
-                // Use Promise.all to wait for all images to be fetched
-                Promise.all(monthAlbumData)
-                    .then(data => {
-                        storeMonthData({
-                            id: month-1,
-                            monthText: months[month-1].substring(0,3),
-                            albums: data.slice(0, 5).map((item) => ({
-                                name: item?.name,
-                                artist: item?.artist,
-                                scrobbles: item?.scrobbles,
-                                url: item?.url,
-                                image: item?.image?.large
-                            }))
-                        })
-                        setMonthData(data)
-                        monthDataLoaded()
-                    })
-                    .catch(error => console.error(error));
+                const albumData = await Promise.all(topAlbums.map(async (album, albumIndex) => {
+                    let image = { small: undefined, large: undefined };
+                    try {
+                        image = await getAlbumImages(album.artist, album.name, album.musicbrainzId);
+                    } catch (error) {
+                        console.warn(`Could not load artwork for ${album.name}`, error);
+                    }
+                    if (!cancelled) {
+                        setMonthData((previous) => previous.map((item, i) =>
+                            i === albumIndex ? { ...item, image, imageLoading: false } : item
+                        ))
+                    }
+                    // Wait for the cover itself to download (shared with the cell's
+                    // own load) so the progress bar only finishes once covers are ready.
+                    if (image.large) await loadImage(image.large).catch(() => {});
+                    return { ...album, image, imageLoading: false };
+                }));
+                if (cancelled) return;
+                setCoversReady(true)
+
+                storeMonthData({
+                    id: month-1,
+                    monthText: months[month-1].substring(0,3),
+                    albums: albumData.slice(0, 5).map((item) => ({
+                        name: item?.name,
+                        artist: item?.artist,
+                        scrobbles: item?.scrobbles,
+                        url: item?.url,
+                        image: item?.image?.large
+                    }))
+                })
+                monthDataLoaded(month-1)
+            })
+            .catch(error => {
+                if (cancelled) return;
+                console.error(error);
+                setStatus('error')
+                // Count the month as finished so the progress bar completes.
+                monthDataLoaded(month-1)
             });
 
-        async function getAlbumImages(artist, album, mbid) {
-            try {
-                const query = mbid
-                    ? `mbid=${mbid}`
-                    : `artist=${encodeURIComponent(artist)}&album=${encodeURIComponent(album)}`;
+        return () => { cancelled = true; };
+    }, [user, year, month, reloadKey]);
 
-                const response = await axios.get(
-                    `https://ws.audioscrobbler.com/2.0/?method=album.getinfo&api_key=${import.meta.env.VITE_LASTFM_API_KEY}&format=json&${query}`
-                );
-
-                const images = response.data.album.image;
-
-                const findImage = (preferredIndex) => {
-                    for (let i = preferredIndex; i >= 0; i--) {
-                        const url = images[i]?.['#text'];
-                        if (url && url.trim() !== '') return url;
-                    }
-                    return undefined;
-                };
-
-                return {
-                    small: findImage(0),
-                    large: findImage(3),
-                };
-            } catch (error) {
-                if (mbid) {
-                    try {
-                        const response = await axios.get(
-                            `https://ws.audioscrobbler.com/2.0/?method=album.getinfo&api_key=${import.meta.env.VITE_LASTFM_API_KEY}&format=json&artist=${encodeURIComponent(artist)}&album=${encodeURIComponent(album)}`
-                        );
-                        const images = response.data.album.image;
-                        const findImage = (preferredIndex) => {
-                            for (let i = preferredIndex; i >= 0; i--) {
-                                const url = images[i]?.['#text'];
-                                if (url && url.trim() !== '') return url;
-                            }
-                            return undefined;
-                        };
-                        return { small: findImage(0), large: findImage(3) };
-                    } catch {
-                        return { small: undefined, large: undefined };
-                    }
-                }
-                return { small: undefined, large: undefined };
-            }
-        }
-    }, [user, year, month]);
-
-    let gridSize = new Array(4).fill(0)
-
-    let headingAlignment = 'left';
-    if (month % 2 !== 0) headingAlignment = 'right'
+    // Odd months sit on the right of the centre line, even months on the left.
+    const onRight = month % 2 !== 0
 
     const gridRef = useRef(null)
 
+    // Both halves share the width equally, so a month keeps the same size
+    // whether it's showing loading cells or album covers.
+    const spacer = <Box flex={"1 1 0"} maxW={"1200px"} />
+    const divider = (
+        <Box flex={"0 0 100px"} display={"flex"} justifyContent={"center"}>
+            <Box w={"2px"} h={"100%"} bg={"white"} />
+        </Box>
+    )
+
+    let content;
+    if (status === 'empty') {
+        content = <Text color={'gray.500'} textAlign={'center'} py={6}>No albums scrobbled this month</Text>
+    } else if (status === 'error') {
+        content = (
+            <Text color={'gray.500'} textAlign={'center'} py={6}>
+                Couldn&apos;t load this month.{' '}
+                <Link color={'blue.200'} onClick={() => setReloadKey((key) => key + 1)}>Try again</Link>
+            </Text>
+        )
+    } else {
+        content = (
+            <>
+                <Box
+                    ref={gridRef}
+                    display={"grid"}
+                    gridTemplateColumns={"repeat(4, 1fr)"}
+                    borderRadius={10}
+                    overflow={"hidden"}
+                >
+                    {status === 'loading'
+                        ? Array.from({length: 16}, (_, i) => <LoadingCell key={i} />)
+                        : monthData.map((album, i) => (
+                            <TableElement
+                                key={`${album.artist}-${album.name}-${i}`}
+                                artist={album.artist}
+                                imageLarge={album.image.large}
+                                imageLoading={album.imageLoading}
+                                name={album.name}
+                                url={album.url}
+                                scrobbles={album.scrobbles}
+                                showChartModal={showChartModal}
+                                setChartDetails={setChartDetails}
+                                year={year}
+                            />
+                        ))}
+                </Box>
+                <Box
+                    display={'flex'}
+                    justifyContent={'center'}
+                    mt={2}
+                    // Reserve the space while loading so nothing moves when it appears.
+                    visibility={status === 'loaded' ? 'visible' : 'hidden'}
+                >
+                    <SaveImageButton
+                        getRef={() => gridRef.current}
+                        component={'album-grid'}
+                        username={user}
+                        year={year}
+                        month={month}
+                        // Wait for every cover so the saved image isn't missing any.
+                        isDisabled={!coversReady}
+                    />
+                </Box>
+            </>
+        )
+    }
 
     return (
         <Box display={"flex"}>
-            {headingAlignment === "right" && (
-                <>
-                    <Box w={"1200px"}></Box>
-                    <Box
-                        width={"100px"}
-                        display={"flex"}
-                        justifyContent={"center"}
-                    >
-                        <div
-                            style={{
-                                height: "100%",
-                                width: "2px",
-                                backgroundColor: "white",
-                            }}
-                        ></div>
-                    </Box>
-                </>
-            )}
-            <Box maxW={"1200px"}>
-                { headingAlignment === "right" ?
-                    <>
-                        <Heading
-                            textAlign={'left'}
-                            maxW={1200}
-                            pb={2}
-                        >
-                            {months[month - 1]}
-                        </Heading>
-                    </>
-                    :
-                    <>
-                        <Heading
-                            textAlign={'right'}
-                            maxW={1200}
-                            pb={2}
-                        >
-                            {months[month - 1]}
-                        </Heading>
-                    </>
-                }
+            {onRight && <>{spacer}{divider}</>}
+            <Box flex={"1 1 0"} minW={0} maxW={"1200px"}>
+                <Heading textAlign={onRight ? 'left' : 'right'} pb={2}>
+                    {months[month - 1]}
+                </Heading>
                 <hr style={{ paddingBottom: "15px" }} />
-                {
-                    monthData[1] ?
-                    <>
-                        <TableContainer borderRadius={10} ref={gridRef}>
-                            <Fade in={true}>
-                                <Table size={"sm"} variant={"unstyled"} maxW={1200}>
-                                    <Tbody>
-                                        {gridSize.map((row, rowIndex) => (
-                                            <Tr key={rowIndex}>
-                                                {gridSize.map((cell, colIndex) => {
-                                                    const index = rowIndex * 4 + colIndex;
-                                                    return monthData[index] === undefined ? null : (
-                                                        <TableElement
-                                                            key={colIndex}
-                                                            artist={monthData[index].artist}
-                                                            imageSmall={monthData[index].image.small}
-                                                            imageLarge={monthData[index].image.large}
-                                                            name={monthData[index].name}
-                                                            url={monthData[index].url}
-                                                            scrobbles={monthData[index].scrobbles}
-                                                            showChartModal={showChartModal}
-                                                            setChartDetails={setChartDetails}
-                                                            year={year}
-                                                        />
-                                                    );
-                                                })}
-                                            </Tr>
-                                        ))}
-                                    </Tbody>
-                                </Table>
-                            </Fade>
-                        </TableContainer>
-                        <Link color={'gray.500'} mt={3} display={'flex'} justifyContent={'center'} onClick={() =>
-                            ComponentImageExport({
-                                ref: gridRef.current,
-                                component: 'album-grid',
-                                username: user,
-                                year: year,
-                                month: month})
-                        }
-                        >Save as Image</Link>
-                    </>
-                     :
-                        <TableContainer borderRadius={10}>
-                            <Table size={"sm"} variant={"unstyled"} maxW={1200}>
-                                <Tbody>
-                                    <Tr>
-                                        <Td w={300} h={150}></Td>
-                                        <Td w={300} h={150}></Td>
-                                        <Td w={300} h={150}></Td>
-                                        <Td w={300} h={150}></Td>
-                                    </Tr>
-                                </Tbody>
-                            </Table>
-                        </TableContainer>
-                }
+                {content}
             </Box>
-            {headingAlignment === "left" && (
-                <>
-                    <Box
-                        width={"100px"}
-                        display={"flex"}
-                        justifyContent={"center"}
-                    >
-                        <div
-                            style={{
-                                height: "100%",
-                                width: "2px",
-                                backgroundColor: "white",
-                            }}
-                        ></div>
-                    </Box>
-                    <Box w={"1200px"}></Box>
-                </>
-            )}
+            {!onRight && <>{divider}{spacer}</>}
         </Box>
     );
 }
